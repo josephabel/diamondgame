@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Diamond - Cinematic Reveal</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .game-container { min-height: 580px; position: relative; width: 300px; margin: 0 auto; }
+        .card-slot {
+            position: absolute; width: 75px; height: 105px; border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); 
+            background: white; border: 1px solid #e2e8f0;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+        }
+        .slot-0 { top: 0px; left: 110px; }       
+        .slot-1 { top: 110px; left: 25px; }      
+        .slot-2 { top: 110px; left: 195px; }     
+        .slot-3 { top: 220px; left: -25px; }     
+        .slot-4 { top: 220px; left: 245px; }     
+        .slot-5 { top: 330px; left: 25px; }      
+        .slot-6 { top: 330px; left: 195px; }     
+        .slot-7 { top: 440px; left: 110px; }     
+        .card-back { width: 100%; height: 100%; background-color: #1e3a8a; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
+        .active-swap { border: 4px solid #3b82f6 !important; transform: scale(1.1); z-index: 50; cursor: pointer; }
+        .is-selected { border: 4px solid #10b981 !important; }
+        .reveal-focus { z-index: 100; transform: scale(1.2); box-shadow: 0 0 20px rgba(59, 130, 246, 0.5); border: 3px solid gold !important; }
+    </style>
+</head>
+<body class="bg-slate-100 p-4 font-sans text-slate-900 overflow-x-hidden">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        const MountainBack = () => (
+            <div className="card-back">
+                <svg viewBox="0 0 100 100" className="w-10 h-10"><path d="M10 80 L50 20 L90 80 Z" fill="#60a5fa" /><path d="M30 80 L60 40 L90 80 Z" fill="#2563eb" /></svg>
+            </div>
+        );
+
+        const createDeck = () => {
+            const suits = [{s:'♠', c:'text-slate-900'}, {s:'♥', c:'text-red-600'}, {s:'♦', c:'text-red-600'}, {s:'♣', c:'text-slate-900'}];
+            const ranks = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+            let deck = [];
+            suits.forEach(suit => {
+                ranks.forEach((rank, i) => {
+                    let val = i + 1; if (rank === 'K') val = 0; if (rank === 'J') val = 11; if (rank === 'Q') val = 12;
+                    deck.push({ rank, suit: suit.s, color: suit.c, value: val });
+                });
+            });
+            return deck.sort(() => Math.random() - 0.5);
+        };
+
+        // Order of reveal: Top (0), Bottom (7), Middle 4 (1, 2, 5, 6), Sides (3 & 4)
+        const REVEAL_STEPS = [[0], [7], [1], [2], [5], [6], [3, 4]];
+
+        function App() {
+            const [mode, setMode] = useState(null); 
+            const [game, setGame] = useState({ deck: [], discard: [], p1: [], p2: [], turn: 1, phase: 'menu', held: null, sel: null, knocker: null });
+            const [revealIndex, setRevealIndex] = useState(-1);
+            const [scores, setScores] = useState({ p1: 0, p2: 0 });
+
+            const startNewGame = (m) => {
+                const d = createDeck();
+                setMode(m);
+                setGame({ deck: d, p1: d.splice(0, 8), p2: d.splice(0, 8), discard: [], turn: 1, phase: 'setup', held: null, sel: null, knocker: null });
+                setRevealIndex(-1);
+                setScores({ p1: 0, p2: 0 });
+            };
+
+            // Calculate score up to a specific reveal index
+            const getPartialScore = (hand, stepIdx) => {
+                if (stepIdx < 0) return 0;
+                let s = 0;
+                const revealedSlots = REVEAL_STEPS.slice(0, stepIdx + 1).flat();
+                
+                if (revealedSlots.includes(0)) s += hand[0].value * 2;
+                if (revealedSlots.includes(7)) s += hand[7].value * -1;
+                [1, 2, 5, 6].forEach(idx => {
+                    if (revealedSlots.includes(idx)) s += hand[idx].value;
+                });
+                if (revealedSlots.includes(3) && revealedSlots.includes(4)) {
+                    if (hand[3].rank === hand[4].rank) s += 0; // The "Diamond" match
+                    else s += (hand[3].value + hand[4].value);
+                }
+                return s;
+            };
+
+            useEffect(() => {
+                if (game.phase === 'gameOver' && revealIndex < REVEAL_STEPS.length) {
+                    setScores({
+                        p1: getPartialScore(game.p1, revealIndex),
+                        p2: getPartialScore(game.p2, revealIndex)
+                    });
+                }
+            }, [revealIndex, game.phase]);
+
+            // AI Logic
+            useEffect(() => {
+                const isAI = (mode === '1P' || mode === '1PR');
+                if (isAI && game.turn === 2 && game.phase === 'drawing') {
+                    if (game.deck.length === 0) {
+                        setGame(g => ({...g, phase: 'gameOver'}));
+                        return;
+                    }
+                    const timer = setTimeout(() => {
+                        if (game.discard.length > 0 && game.discard[0].value < 6) {
+                            setGame(g => ({...g, held: g.discard.shift(), phase: 'swapping'}));
+                        } else {
+                            setGame(g => ({...g, held: g.deck.pop(), phase: 'swapping'}));
+                        }
+                    }, 1000);
+                    return () => clearTimeout(timer);
+                }
+                if (isAI && game.turn === 2 && game.phase === 'swapping') {
+                    const timer = setTimeout(() => {
+                        const targetIdx = Math.floor(Math.random() * 8); // Simplified for logic check
+                        clickCard(2, targetIdx);
+                    }, 1000);
+                    return () => clearTimeout(timer);
+                }
+            }, [game.turn, game.phase]);
+
+            const clickCard = (targetPlayer, idx) => {
+                if (game.phase === 'setup' && targetPlayer === 1 && idx >= 3) {
+                    if (game.sel === null) setGame({...game, sel: idx});
+                    else {
+                        let newP1 = [...game.p1];
+                        [newP1[idx], newP1[game.sel]] = [newP1[game.sel], newP1[idx]];
+                        setGame({...game, p1: newP1, sel: null});
+                    }
+                    return;
+                }
+                if (game.phase === 'swapping' && game.held && game.turn === targetPlayer) {
+                    let handKey = targetPlayer === 1 ? 'p1' : 'p2';
+                    let newHand = [...game[handKey]];
+                    const old = newHand[idx];
+                    newHand[idx] = game.held;
+                    
+                    let nextPhase = 'drawing';
+                    if (game.deck.length === 0 || (game.knocker !== null && game.turn !== game.knocker)) {
+                        nextPhase = 'gameOver';
+                    }
+                    
+                    setGame(prev => ({ 
+                        ...prev, [handKey]: newHand, discard: [old, ...prev.discard], held: null, phase: nextPhase, turn: prev.turn === 1 ? 2 : 1 
+                    }));
+                }
+            };
+
+            const isCardRevealed = (pNum, slotIdx) => {
+                if (game.phase === 'menu') return false;
+                if (game.phase === 'setup') return (pNum === 1 ? slotIdx >= 3 : slotIdx < 3);
+                if (mode === '1PR' && pNum === 2) return true;
+                if (game.phase === 'gameOver') {
+                    const activeSlots = REVEAL_STEPS.slice(0, revealIndex + 1).flat();
+                    return activeSlots.includes(slotIdx);
+                }
+                return false;
+            };
+
+            if (game.phase === 'menu') {
+                return (
+                    <div className="flex flex-col items-center justify-center h-screen bg-slate-900 text-white p-6">
+                        <h1 className="text-6xl font-black mb-12 italic tracking-tighter text-blue-400">DIAMOND</h1>
+                        <div className="flex flex-col gap-4 w-72">
+                            <button onClick={() => startNewGame('1P')} className="bg-blue-600 py-4 rounded-xl font-bold hover:scale-105 transition">1 Player</button>
+                            <button onClick={() => startNewGame('2P')} className="bg-emerald-600 py-4 rounded-xl font-bold hover:scale-105 transition">2 Player</button>
+                            <button onClick={() => startNewGame('1PR')} className="bg-orange-600 py-4 rounded-xl font-bold hover:scale-105 transition">1 Player (Revealed AI)</button>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="max-w-7xl mx-auto pb-48">
+                    <div className="flex flex-col lg:flex-row justify-around items-center gap-10 pt-10 px-4">
+                        {/* P2 Diamond */}
+                        <div className={`transition-all duration-500 ${game.turn === 2 && game.phase !== 'gameOver' ? "ring-8 ring-orange-400 rounded-3xl p-4 scale-105" : "opacity-60"}`}>
+                            <h2 className="text-center font-black text-orange-600 mb-4 uppercase italic">
+                                {game.phase === 'gameOver' ? `P2 Score: ${scores.p2}` : (mode === '2P' ? 'PLAYER 2' : 'COMPUTER')}
+                            </h2>
+                            <div className="game-container">
+                                {game.p2.map((c, i) => (
+                                    <div key={i} onClick={() => mode === '2P' && clickCard(2, i)} 
+                                         className={`card-slot slot-${i} ${game.turn === 2 && game.phase === 'swapping' ? 'active-swap' : ''} ${game.phase === 'gameOver' && REVEAL_STEPS[revealIndex]?.includes(i) ? 'reveal-focus' : ''}`}>
+                                        {isCardRevealed(2, i) ? <div className={`text-xl font-bold ${c.color}`}>{c.rank}{c.suit}</div> : <MountainBack />}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Center Controls */}
+                        <div className="flex flex-col items-center gap-6 bg-white p-8 rounded-3xl shadow-xl border-2 border-slate-200">
+                            {game.phase !== 'gameOver' ? (
+                                <>
+                                    <div className="flex gap-6">
+                                        <div onClick={() => game.turn === 1 && game.phase === 'drawing' && game.discard.length > 0 && setGame({...game, held: game.discard.shift(), phase: 'swapping'})} className={`text-center group ${game.discard.length === 0 ? 'opacity-20' : 'cursor-pointer'}`}>
+                                            <div className="w-20 h-28 bg-white rounded-lg shadow-xl flex items-center justify-center text-2xl border-2 border-slate-300 group-hover:border-blue-500">
+                                                {game.discard.length > 0 ? <span className={game.discard[0].color}>{game.discard[0].rank}{game.discard[0].suit}</span> : "X"}
+                                            </div>
+                                            <span className="text-[10px] font-black text-slate-400 mt-2 block">DISCARD</span>
+                                        </div>
+                                        <div onClick={() => game.turn === 1 && game.phase === 'drawing' && setGame({...game, held: game.deck.pop(), phase: 'swapping'})} className="text-center cursor-pointer group">
+                                            <div className="w-20 h-28 bg-slate-800 rounded-lg shadow-xl flex items-center justify-center text-white text-2xl font-bold group-hover:bg-slate-700">{game.deck.length}</div>
+                                            <span className="text-[10px] font-black text-slate-400 mt-2 block">DECK</span>
+                                        </div>
+                                    </div>
+                                    {game.held && (
+                                        <div className="p-4 bg-blue-50 rounded-xl border-4 border-blue-500 text-center animate-bounce">
+                                            <div className={`text-3xl font-bold ${game.held.color}`}>{game.held.rank}{game.held.suit}</div>
+                                            {game.turn === 1 && <button onClick={() => setGame(prev => ({...prev, discard: [prev.held, ...prev.discard], held: null, phase: prev.deck.length === 0 ? 'gameOver' : 'drawing', turn: 2}))} className="text-[10px] font-bold mt-2 underline">TRASH IT</button>}
+                                        </div>
+                                    )}
+                                    {game.phase === 'drawing' && game.turn === 1 && <button onClick={() => setGame({...game, knocker: 1, turn: 2})} className="bg-red-600 text-white px-8 py-2 rounded-full font-black uppercase">KNOCK</button>}
+                                </>
+                            ) : (
+                                <div className="text-center">
+                                    <h3 className="font-black text-slate-400 uppercase text-xs tracking-widest mb-4">Game Over</h3>
+                                    {revealIndex < REVEAL_STEPS.length - 1 ? (
+                                        <button onClick={() => setRevealIndex(r => r + 1)} className="bg-blue-600 text-white px-10 py-4 rounded-2xl font-black text-xl shadow-lg hover:bg-blue-500 transition">NEXT REVEAL</button>
+                                    ) : (
+                                        <div className="animate-bounce">
+                                            <div className="text-4xl font-black text-blue-600 uppercase italic">
+                                                {scores.p1 < scores.p2 ? "P1 WINS!" : "P2 WINS!"}
+                                            </div>
+                                            <button onClick={() => window.location.reload()} className="mt-4 text-sm underline font-bold opacity-40">MAIN MENU</button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* P1 Diamond */}
+                        <div className={`transition-all duration-500 ${game.turn === 1 && game.phase !== 'gameOver' ? "ring-8 ring-blue-400 rounded-3xl p-4 scale-105" : "opacity-60"}`}>
+                            <h2 className="text-center font-black text-blue-600 mb-4 uppercase italic">
+                                {game.phase === 'gameOver' ? `P1 Score: ${scores.p1}` : 'YOUR DIAMOND'}
+                            </h2>
+                            <div className="game-container">
+                                {game.p1.map((c, i) => (
+                                    <div key={i} onClick={() => clickCard(1, i)} 
+                                         className={`card-slot slot-${i} ${game.turn === 1 && game.phase === 'swapping' ? 'active-swap' : ''} ${game.sel === i ? 'is-selected' : ''} ${game.phase === 'gameOver' && REVEAL_STEPS[revealIndex]?.includes(i) ? 'reveal-focus' : ''}`}>
+                                        {isCardRevealed(1, i) ? <div className={`text-xl font-bold ${c.color}`}>{c.rank}{c.suit}</div> : <MountainBack />}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Footer Status */}
+                    <div className="fixed bottom-0 left-0 w-full bg-white/80 backdrop-blur-md p-6 border-t border-slate-200 z-[200]">
+                        <div className="max-w-md mx-auto text-center">
+                            {game.phase === 'setup' ? (
+                                <button onClick={() => setGame({...game, phase: 'drawing'})} className="bg-emerald-500 text-white w-full py-4 rounded-2xl font-black text-xl shadow-xl">READY TO PLAY</button>
+                            ) : game.phase === 'gameOver' ? (
+                                <div className="text-slate-400 font-bold uppercase tracking-widest text-sm italic">
+                                    Step {revealIndex + 2} of {REVEAL_STEPS.length + 1}: {revealIndex === -1 ? "The Crown" : revealIndex === 0 ? "The Root" : "The Body"}
+                                </div>
+                            ) : (
+                                <div className="text-2xl font-black uppercase italic text-slate-700 tracking-tight">
+                                    {game.deck.length === 0 ? "LAST MOVE!" : game.turn === 1 ? "Your Turn" : "Thinking..."}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
